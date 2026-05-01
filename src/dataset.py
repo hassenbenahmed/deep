@@ -1,6 +1,7 @@
 """
 Dataset module for Brain Metastasis MRI classification.
-Handles clinical data loading, MRI preprocessing, and PyTorch Dataset creation.
+Handles clinical data loading, MRI pre-scanning (Lazy Loading metadata), 
+and Dataloader creation with 2.5D extraction.
 """
 
 import os
@@ -19,21 +20,12 @@ from tqdm import tqdm
 # ─────────────────────────────────────────────────────────────
 
 def load_clinical_data(excel_path: str) -> pd.DataFrame:
-    """
-    Load and clean clinical Excel data.
-    Maps GPA Histology Class → binary label (SCLC=0, NSCLC=1).
-
-    Reads the 'Clinical_Data' sheet from the Excel workbook.
-    Expected columns: 'Patient ID', 'GPA Histology Class'.
-    """
-    # Try to read from the Clinical_Data sheet specifically
     try:
         df = pd.read_excel(excel_path, engine="openpyxl", sheet_name="Clinical_Data")
     except Exception:
         df = pd.read_excel(excel_path, engine="openpyxl")
     print(f"[INFO] Loaded clinical data: {len(df)} rows, columns: {list(df.columns)}")
 
-    # --- Identify the histology column (flexible matching) ---
     hist_col = None
     for col in df.columns:
         if "gpa" in col.lower() and "histol" in col.lower():
@@ -45,37 +37,23 @@ def load_clinical_data(excel_path: str) -> pd.DataFrame:
                 hist_col = col
                 break
     if hist_col is None:
-        raise ValueError(
-            "Could not find a histology / GPA column in the Excel file. "
-            f"Available columns: {list(df.columns)}"
-        )
+        raise ValueError(f"Could not find a histology column. Available columns: {list(df.columns)}")
     print(f"[INFO] Using histology column: '{hist_col}'")
 
-    # --- Identify patient ID column ---
     id_col = None
     for col in df.columns:
         if col.strip().lower() == "patient id":
             id_col = col
             break
     if id_col is None:
-        for col in df.columns:
-            if "patient" in col.lower() or "subject" in col.lower() or "id" in col.lower():
-                id_col = col
-                break
-    if id_col is None:
-        id_col = df.columns[0]  # fallback: first column
+        id_col = df.columns[0]
     print(f"[INFO] Using patient ID column: '{id_col}'")
 
-    # Drop rows with missing histology
     df = df.dropna(subset=[hist_col]).copy()
-
-    # --- Map labels ---
     df["histology_raw"] = df[hist_col].astype(str).str.strip().str.upper()
     df["label"] = df["histology_raw"].apply(_map_label)
     df = df.dropna(subset=["label"]).copy()
     df["label"] = df["label"].astype(int)
-
-    # Clean patient ID
     df["patient_id"] = df[id_col].astype(str).str.strip()
 
     print(f"[INFO] After cleaning: {len(df)} patients")
@@ -84,95 +62,21 @@ def load_clinical_data(excel_path: str) -> pd.DataFrame:
 
 
 def _map_label(value: str):
-    """Map histology string to binary label: SCLC→0, any NSCLC→1."""
     if "SCLC" in value and "NSCLC" not in value and "NON" not in value:
         return 0
-    elif any(tag in value for tag in ["NSCLC", "NON-SMALL", "ADENOCARCINOMA",
-                                       "SQUAMOUS", "LARGE CELL", "NON SMALL"]):
+    elif any(tag in value for tag in ["NSCLC", "NON-SMALL", "ADENOCARCINOMA", "SQUAMOUS", "LARGE CELL", "NON SMALL"]):
         return 1
     elif "SMALL CELL" in value and "NON" not in value:
         return 0
     else:
-        # Treat any other histology as NSCLC (non-SCLC)
         return 1
 
 
 # ─────────────────────────────────────────────────────────────
-# MRI Preprocessing
+# Lazy Loading & Pre-scanning
 # ─────────────────────────────────────────────────────────────
 
-def load_and_preprocess_patient(
-    patient_dir: str,
-    img_size: int = 224,
-    t1ce_name: str = "t1ce_img",
-    seg_name: str = "core_seg",
-):
-    """
-    Load MRI + segmentation for one patient.
-    Returns a list of preprocessed 3-channel numpy arrays (one per tumor slice).
-
-    Handles both .nii and .nii.gz files, and files with accession-ID prefixes
-    (e.g. YG_XXXX_t1ce_img.nii.gz).
-
-    Steps:
-        1. Load t1ce and segmentation NIfTI volumes.
-        2. Extract slices where the tumor mask has non-zero voxels.
-        3. Apply the mask to the MRI slice.
-        4. Z-score normalise the masked region.
-        5. Resize to (img_size, img_size).
-        6. Replicate into 3 channels (for pretrained ResNet).
-    """
-    t1ce_path = _find_file(patient_dir, t1ce_name)
-    seg_path = _find_file(patient_dir, seg_name)
-
-    if t1ce_path is None or seg_path is None:
-        return []
-
-    t1ce_vol = nib.load(t1ce_path).get_fdata().astype(np.float32)
-    seg_vol = nib.load(seg_path).get_fdata().astype(np.float32)
-
-    # Ensure same shape
-    if t1ce_vol.shape != seg_vol.shape:
-        min_shape = tuple(min(a, b) for a, b in zip(t1ce_vol.shape, seg_vol.shape))
-        t1ce_vol = t1ce_vol[:min_shape[0], :min_shape[1], :min_shape[2]]
-        seg_vol = seg_vol[:min_shape[0], :min_shape[1], :min_shape[2]]
-
-    slices = []
-    n_slices = t1ce_vol.shape[2]  # axial slices along Z
-
-    for i in range(n_slices):
-        mask_slice = seg_vol[:, :, i]
-        if mask_slice.max() == 0:
-            continue  # skip slices without tumor
-
-        mri_slice = t1ce_vol[:, :, i].copy()
-
-        # Apply mask: keep only tumor region context
-        binary_mask = (mask_slice > 0).astype(np.float32)
-        masked = mri_slice * binary_mask
-
-        # Z-score normalisation on non-zero voxels
-        nonzero = masked[binary_mask > 0]
-        if len(nonzero) == 0 or nonzero.std() == 0:
-            continue
-        masked[binary_mask > 0] = (nonzero - nonzero.mean()) / nonzero.std()
-
-        # Resize to target size
-        resized = cv2.resize(masked, (img_size, img_size), interpolation=cv2.INTER_LINEAR)
-
-        # Convert to 3-channel (H, W, 3)
-        img_3ch = np.stack([resized] * 3, axis=-1)
-        slices.append(img_3ch)
-
-    return slices
-
-
 def _find_file(directory: str, target_keyword: str):
-    """
-    Recursively search for a NIfTI file containing the target keyword.
-    Handles .nii and .nii.gz extensions, and accession-prefixed filenames
-    (e.g. YG_XXXX_t1ce_img.nii.gz).
-    """
     target_lower = target_keyword.lower()
     for root, _, files in os.walk(directory):
         for f in files:
@@ -181,41 +85,93 @@ def _find_file(directory: str, target_keyword: str):
                 return os.path.join(root, f)
     return None
 
+def scan_patient_data(patient_dir: str, pid: str, label: int, t1ce_name: str="t1ce_img", seg_name: str="core_seg"):
+    """
+    Scanne l'IRM sans charger tout en mémoire. Trouve la Bounding Box de la tumeur
+    et calcule Mean/Std du patient pour le Z-score.
+    """
+    t1ce_path = _find_file(patient_dir, t1ce_name)
+    seg_path = _find_file(patient_dir, seg_name)
 
-# ─────────────────────────────────────────────────────────────
-# Build full dataset arrays
-# ─────────────────────────────────────────────────────────────
+    if t1ce_path is None or seg_path is None:
+        return []
+
+    seg_obj = nib.load(seg_path)
+    t1ce_obj = nib.load(t1ce_path)
+    
+    seg_data = seg_obj.get_fdata().astype(np.float32)
+
+    # Trouver les limites (Bounding Box) de la tumeur en 3D
+    tumor_coords = np.argwhere(seg_data > 0)
+    if len(tumor_coords) == 0:
+        return []
+
+    x_min, y_min, z_min = tumor_coords.min(axis=0)
+    x_max, y_max, z_max = tumor_coords.max(axis=0)
+    
+    # Padding de 15 voxels pour donner du contexte
+    pad = 15
+    min_shape = tuple(min(a, b) for a, b in zip(t1ce_obj.shape, seg_obj.shape))
+    x_min, x_max = max(0, x_min - pad), min(min_shape[0], x_max + pad)
+    y_min, y_max = max(0, y_min - pad), min(min_shape[1], y_max + pad)
+
+    # Calculer mean/std de la zone tumorale pour normalisation globale patient
+    t1ce_crop = t1ce_obj.dataobj[x_min:x_max, y_min:y_max, z_min:z_max+1]
+    seg_crop = seg_data[x_min:x_max, y_min:y_max, z_min:z_max+1]
+    
+    t1ce_crop = np.array(t1ce_crop)
+    binary_mask = (seg_crop > 0)
+    nonzero_voxels = t1ce_crop[binary_mask]
+
+    if len(nonzero_voxels) == 0 or nonzero_voxels.std() == 0:
+        return []
+
+    mean_val = float(nonzero_voxels.mean())
+    std_val = float(nonzero_voxels.std())
+
+    patient_slices_meta = []
+    # On crée une métadonnée par tranche tumorale (Axe Z)
+    for z in range(z_min, z_max + 1):
+        if seg_data[:, :, z].max() > 0:
+            patient_slices_meta.append({
+                "patient_id": pid,
+                "label": label,
+                "t1ce_path": t1ce_path,
+                "seg_path": seg_path,
+                "z": z,
+                "z_min": z_min,
+                "z_max": z_max,
+                "x_min": x_min, "x_max": x_max,
+                "y_min": y_min, "y_max": y_max,
+                "mean": mean_val, "std": std_val
+            })
+
+    return patient_slices_meta
+
+
+def _discover_patient_dirs(data_dir: str) -> dict:
+    pid_to_dir = {}
+    for root, dirs, files in os.walk(data_dir):
+        if any(f.lower().endswith(".nii") or f.lower().endswith(".nii.gz") for f in files):
+            folder_name = os.path.basename(root)
+            pid_to_dir[folder_name] = root
+    return pid_to_dir
+
 
 def build_dataset(data_dir: str, clinical_df: pd.DataFrame, img_size: int = 224):
-    """
-    Iterate over all patient folders, preprocess MRI slices, and pair with labels.
-
-    Automatically detects nested directory structures (e.g.,
-    data/PKG-.../Brain-Mets-.../YG_XXXX/).
-
-    Returns:
-        patient_ids : list[str]       – one entry per patient (with data)
-        patient_slices : list[ndarray] – list of (N_slices, H, W, 3) per patient
-        patient_labels : list[int]
-    """
-    patient_ids = []
-    patient_slices = []
-    patient_labels = []
-
-    # Build a map: patient_id → directory path
-    # Walk data_dir to find all leaf directories that contain .nii/.nii.gz files
+    """Génère la liste de métadonnées de toutes les tranches du dataset."""
     pid_to_dir = _discover_patient_dirs(data_dir)
     print(f"[INFO] Discovered {len(pid_to_dir)} patient folders with NIfTI files")
 
+    all_metadata = []
     matched = 0
-    for _, row in tqdm(clinical_df.iterrows(), total=len(clinical_df), desc="Loading MRI data"):
+
+    for _, row in tqdm(clinical_df.iterrows(), total=len(clinical_df), desc="Scanning MRI data"):
         pid = row["patient_id"]
         label = row["label"]
 
-        # Try to find patient directory
         patient_dir = pid_to_dir.get(pid)
         if patient_dir is None:
-            # Fuzzy match: check if pid is a substring of any discovered dir name
             for discovered_pid, discovered_dir in pid_to_dir.items():
                 if pid in discovered_pid or discovered_pid in pid:
                     patient_dir = discovered_dir
@@ -223,112 +179,118 @@ def build_dataset(data_dir: str, clinical_df: pd.DataFrame, img_size: int = 224)
         if patient_dir is None:
             continue
 
-        slices = load_and_preprocess_patient(patient_dir, img_size=img_size)
-        if len(slices) == 0:
-            continue
-
-        patient_ids.append(pid)
-        patient_slices.append(np.array(slices))  # (N, H, W, 3)
-        patient_labels.append(label)
-        matched += 1
+        slices_meta = scan_patient_data(patient_dir, pid, label)
+        if len(slices_meta) > 0:
+            all_metadata.extend(slices_meta)
+            matched += 1
 
     print(f"[INFO] Matched {matched} patients with MRI data")
-    return patient_ids, patient_slices, patient_labels
+    return all_metadata
 
 
-def _discover_patient_dirs(data_dir: str) -> dict:
-    """
-    Walk through data_dir recursively and find directories containing NIfTI files.
-    Returns a dict mapping the directory basename (patient ID) to the full path.
-    """
-    pid_to_dir = {}
-    for root, dirs, files in os.walk(data_dir):
-        has_nifti = any(
-            f.lower().endswith(".nii") or f.lower().endswith(".nii.gz")
-            for f in files
-        )
-        if has_nifti:
-            folder_name = os.path.basename(root)
-            pid_to_dir[folder_name] = root
-    return pid_to_dir
+def split_patients(all_metadata, seed=42):
+    """Sépare les métadonnées de tranches par patient (70/15/15) pour éviter la fuite de données."""
+    patient_ids = list(set([m["patient_id"] for m in all_metadata]))
+    pid_labels = {m["patient_id"]: m["label"] for m in all_metadata}
+    pids = np.array(patient_ids)
+    labels = np.array([pid_labels[pid] for pid in pids])
 
-
-# ─────────────────────────────────────────────────────────────
-# Patient-level split & PyTorch Dataset
-# ─────────────────────────────────────────────────────────────
-
-def split_patients(patient_ids, patient_slices, patient_labels, seed=42):
-    """
-    Split by PATIENT (not by slice) into 70/15/15 train/val/test.
-    Returns three tuples of (slices_array, labels_array).
-    """
-    ids = np.array(patient_ids)
-    labels = np.array(patient_labels)
-
-    # First split: 70% train, 30% temp
     train_ids, temp_ids, train_labels, temp_labels = train_test_split(
-        ids, labels, test_size=0.30, random_state=seed, stratify=labels
+        pids, labels, test_size=0.30, random_state=seed, stratify=labels
     )
-    # Second split: 50/50 of the 30% → 15% val, 15% test
-    val_ids, test_ids, val_labels, test_labels = train_test_split(
+    val_ids, test_ids, _, _ = train_test_split(
         temp_ids, temp_labels, test_size=0.50, random_state=seed, stratify=temp_labels
     )
 
-    id2slices = dict(zip(patient_ids, patient_slices))
-
-    def gather(pids, plabels):
-        all_slices, all_labels = [], []
-        for pid, lab in zip(pids, plabels):
-            s = id2slices[pid]
-            all_slices.append(s)
-            all_labels.extend([lab] * len(s))
-        all_slices = np.concatenate(all_slices, axis=0)
-        all_labels = np.array(all_labels, dtype=np.float32)
-        return all_slices, all_labels
-
-    train_data = gather(train_ids, train_labels)
-    val_data = gather(val_ids, val_labels)
-    test_data = gather(test_ids, test_labels)
+    train_data = [m for m in all_metadata if m["patient_id"] in train_ids]
+    val_data = [m for m in all_metadata if m["patient_id"] in val_ids]
+    test_data = [m for m in all_metadata if m["patient_id"] in test_ids]
 
     print(f"[INFO] Split (patient-level): "
-          f"train={len(train_ids)} pts ({len(train_data[0])} slices), "
-          f"val={len(val_ids)} pts ({len(val_data[0])} slices), "
-          f"test={len(test_ids)} pts ({len(test_data[0])} slices)")
+          f"train={len(train_ids)} pts ({len(train_data)} slices), "
+          f"val={len(val_ids)} pts ({len(val_data)} slices), "
+          f"test={len(test_ids)} pts ({len(test_data)} slices)")
 
     return train_data, val_data, test_data
 
 
-class BrainMetDataset(Dataset):
-    """PyTorch Dataset for brain metastasis MRI slices."""
+# ─────────────────────────────────────────────────────────────
+# PyTorch Dataset
+# ─────────────────────────────────────────────────────────────
 
-    def __init__(self, images: np.ndarray, labels: np.ndarray, transform=None):
-        """
-        Args:
-            images: (N, H, W, 3) float32
-            labels: (N,) float32, binary
-            transform: optional torchvision transform
-        """
-        self.images = images
-        self.labels = labels
+class BrainMetDataset(Dataset):
+    """
+    Lazy Dataset qui charge l'IRM à la volée.
+    Implémente la stratégie 2.5D (z-1, z, z+1) pour les 3 canaux du ResNet.
+    """
+    def __init__(self, metadata_list: list, img_size: int = 224, transform=None):
+        self.metadata = metadata_list
+        self.img_size = img_size
         self.transform = transform
+        self.cache = {} # Cache minimal patient courant
 
     def __len__(self):
-        return len(self.labels)
+        return len(self.metadata)
+
+    def _get_volume(self, path):
+        if path not in self.cache:
+            self.cache.clear()
+            self.cache[path] = nib.load(path)
+        return self.cache[path]
 
     def __getitem__(self, idx):
-        img = self.images[idx]  # (H, W, 3) float32
+        sample = self.metadata[idx]
+        
+        t1ce_obj = self._get_volume(sample["t1ce_path"])
+        seg_obj = nib.load(sample["seg_path"]) # Seg is light enough or cached similarly
 
-        # Convert HWC → CHW tensor
-        img = torch.from_numpy(img).permute(2, 0, 1).float()
+        z = sample["z"]
+        # Récupération 2.5D (z-1, z, z+1) avec clipping sur les bords
+        z1 = max(sample["z_min"], z - 1)
+        z2 = z
+        z3 = min(sample["z_max"], z + 1)
 
-        # Normalise to ImageNet stats (pretrained ResNet expects this)
-        mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
-        std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
+        x1, x2 = sample["x_min"], sample["x_max"]
+        y1, y2 = sample["y_min"], sample["y_max"]
 
-        # First scale z-scored values to ~[0,1] range via sigmoid-like clipping
-        img = torch.clamp(img, -3, 3)
-        img = (img - img.min()) / (img.max() - img.min() + 1e-8)
-        img = (img - mean) / std
+        # Lecture d'un bloc de 3 tranches
+        chunk = t1ce_obj.dataobj[x1:x2, y1:y2, z1:z3+1]
+        chunk = np.array(chunk, dtype=np.float32)
+        
+        mask_chunk = seg_obj.dataobj[x1:x2, y1:y2, z1:z3+1]
+        mask_chunk = np.array(mask_chunk)
+        
+        # Mapping des tranches au tableau chunk (gère les bords)
+        idx_z1 = 0 if z == sample["z_min"] else 0
+        idx_z2 = 0 if z == sample["z_min"] else 1
+        idx_z3 = -1
 
-        label = torch.tensor(self.labels[idx], dtype=torch.float32)
-        return img, label
+        slice_1 = chunk[:, :, idx_z1].copy()
+        slice_2 = chunk[:, :, idx_z2].copy()
+        slice_3 = chunk[:, :, idx_z3].copy()
+
+        m1 = mask_chunk[:, :, idx_z1]
+        m2 = mask_chunk[:, :, idx_z2]
+        m3 = mask_chunk[:, :, idx_z3]
+
+        # Normalisation & Masquage
+        for slc, msk in zip([slice_1, slice_2, slice_3], [m1, m2, m3]):
+            binary = (msk > 0).astype(np.float32)
+            slc *= binary
+            slc[binary > 0] = (slc[binary > 0] - sample["mean"]) / sample["std"]
+
+        # Conversion RGB 2.5D
+        img_3ch = np.stack([slice_1, slice_2, slice_3], axis=-1)
+
+        # Redimensionnement
+        img_3ch = cv2.resize(img_3ch, (self.img_size, self.img_size), interpolation=cv2.INTER_LINEAR)
+
+        # HWC -> CHW, Tensor
+        img_tensor = torch.from_numpy(img_3ch).permute(2, 0, 1).float()
+
+        if self.transform is not None:
+             img_tensor = self.transform(img_tensor)
+
+        label_tensor = torch.tensor(sample["label"], dtype=torch.float32)
+        
+        return img_tensor, label_tensor, sample["patient_id"]

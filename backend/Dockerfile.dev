@@ -1,0 +1,50 @@
+# ============================================================
+# Dockerfile.dev — Backend Development Image
+# Features: Auto-reload, verbose logging, debug mode, full deps
+# ============================================================
+FROM python:3.10-slim
+
+LABEL maintainer="brain-met-team" \
+      environment="development"
+
+WORKDIR /app
+
+# Install system dependencies for OpenCV + debugging tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libglib2.0-0 libsm6 libxext6 libxrender-dev libgl1 \
+    curl wget vim procps net-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python dependencies — CPU-only PyTorch first
+COPY backend/requirements.txt backend/
+COPY requirements.txt ./requirements-training.txt
+RUN pip install --no-cache-dir --timeout 300 --retries 5 \
+    torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir --timeout 300 --retries 5 \
+    -r backend/requirements.txt \
+    && pip install --no-cache-dir debugpy watchfiles
+
+# Copy source code (volumes will override in dev)
+COPY src/ ./src/
+COPY models/ ./models/
+COPY backend/ ./backend/
+
+# Environment variables for development
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    LOG_LEVEL=DEBUG \
+    PORT=8000 \
+    ENVIRONMENT=development
+
+# Expose app port + debugger port
+EXPOSE 8000 5678
+
+# Health check
+HEALTHCHECK --interval=15s --timeout=5s --retries=3 --start-period=30s \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+# Run with auto-reload for live development
+CMD ["uvicorn", "backend.main:app", \
+     "--host", "0.0.0.0", "--port", "8000", \
+     "--reload", "--reload-dir", "/app/backend", \
+     "--log-level", "debug"]

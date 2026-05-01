@@ -1,0 +1,20 @@
+# ============================================================
+# PersistentVolumeClaim — Model Storage
+# Provides persistent storage for the DL model weights
+# On GKE, this uses the default StorageClass (pd-standard)
+# ============================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: model-storage-pvc
+  namespace: brain-met-prod
+  labels:
+    app: brain-met
+    component: storage
+spec:
+  accessModes:
+    - ReadOnlyMany        # Models are read-only at inference time
+  resources:
+    requests:
+      storage: 1Gi        # ~45MB model, 1Gi provides ample room
+  storageClassName: standard

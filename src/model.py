@@ -8,7 +8,7 @@ import torch.nn as nn
 from torchvision import models
 
 
-def build_model(pretrained: bool = True, freeze_features: bool = False) -> nn.Module:
+def build_model(pretrained: bool = True, freeze_features: bool = True) -> nn.Module:
     """
     Build a ResNet18 model for binary classification.
 
@@ -27,15 +27,18 @@ def build_model(pretrained: bool = True, freeze_features: bool = False) -> nn.Mo
         model = models.resnet18(weights=None)
         print("[INFO] Loaded ResNet18 (random weights)")
 
-    # Optionally freeze feature extractor
+    # Freeze feature extractor
     if freeze_features:
         for param in model.parameters():
             param.requires_grad = False
         print("[INFO] Feature extractor layers frozen")
 
-    # Replace final fully-connected layer for binary classification
+    # Replace final fully-connected layer for binary classification + Dropout pour contrer l'Overfitting
     in_features = model.fc.in_features
-    model.fc = nn.Linear(in_features, 1)
-    print(f"[INFO] Replaced FC layer: {in_features} → 1 (binary)")
+    model.fc = nn.Sequential(
+        nn.Dropout(p=0.5),
+        nn.Linear(in_features, 1)
+    )
+    print(f"[INFO] Replaced FC layer: {in_features} -> Dropout(0.5) -> 1 (binary)")
 
     return model

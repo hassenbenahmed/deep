@@ -1,12 +1,12 @@
 """
 Evaluation module for Brain Metastasis Classification.
-Computes metrics and generates plots (ROC curve, confusion matrix, learning curves).
+Computes patient-level metrics and generates plots.
 """
 
 import os
 import numpy as np
 import matplotlib
-matplotlib.use("Agg")  # non-interactive backend for saving plots
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import torch
 import torch.nn as nn
@@ -17,6 +17,7 @@ from sklearn.metrics import (
     confusion_matrix, ConfusionMatrixDisplay,
     classification_report,
 )
+from collections import defaultdict
 
 
 def evaluate_model(
@@ -25,34 +26,35 @@ def evaluate_model(
     device: torch.device,
     output_dir: str = "outputs",
 ) -> dict:
-    """
-    Full evaluation on the test set.
-    Returns dict of all metrics and saves plots to output_dir.
-    """
     os.makedirs(output_dir, exist_ok=True)
 
     model.to(device)
     model.eval()
 
-    all_labels = []
-    all_probs = []
-    all_logits = []
+    pat_probs = defaultdict(list)
+    pat_labels = {}
 
     with torch.no_grad():
-        for images, labels in test_loader:
+        for images, labels, pids in test_loader:
             images = images.to(device)
             logits = model(images).squeeze(1)
             probs = torch.sigmoid(logits)
 
-            all_labels.extend(labels.cpu().numpy())
-            all_probs.extend(probs.cpu().numpy())
-            all_logits.extend(logits.cpu().numpy())
+            for i, pid in enumerate(pids):
+                pat_probs[pid].append(probs[i].item())
+                pat_labels[pid] = labels[i].item()
 
-    y_true = np.array(all_labels)
-    y_prob = np.array(all_probs)
+    y_true = []
+    y_prob = []
+    
+    for pid in pat_probs:
+        y_true.append(pat_labels[pid])
+        y_prob.append(np.mean(pat_probs[pid]))
+
+    y_true = np.array(y_true)
+    y_prob = np.array(y_prob)
     y_pred = (y_prob >= 0.5).astype(int)
 
-    # ── Metrics ──
     metrics = {
         "accuracy": accuracy_score(y_true, y_pred),
         "precision": precision_score(y_true, y_pred, zero_division=0),
@@ -62,7 +64,7 @@ def evaluate_model(
     }
 
     print(f"\n{'='*50}")
-    print("  TEST SET RESULTS")
+    print("  TEST SET RESULTS (Patient-Level)")
     print(f"{'='*50}")
     for k, v in metrics.items():
         print(f"  {k:<15s}: {v:.4f}")
@@ -71,23 +73,18 @@ def evaluate_model(
     print(classification_report(y_true, y_pred, target_names=["SCLC (0)", "NSCLC (1)"],
                                 zero_division=0))
 
-    # ── ROC Curve ──
     _plot_roc_curve(y_true, y_prob, metrics["roc_auc"], output_dir)
-
-    # ── Confusion Matrix ──
     _plot_confusion_matrix(y_true, y_pred, output_dir)
 
     return metrics
 
 
 def plot_learning_curves(history: dict, output_dir: str = "outputs") -> None:
-    """Plot and save training / validation loss and accuracy curves."""
     os.makedirs(output_dir, exist_ok=True)
     epochs = range(1, len(history["train_loss"]) + 1)
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-    # Loss
     axes[0].plot(epochs, history["train_loss"], "b-o", label="Train Loss")
     axes[0].plot(epochs, history["val_loss"], "r-o", label="Val Loss")
     axes[0].set_xlabel("Epoch")
@@ -96,7 +93,6 @@ def plot_learning_curves(history: dict, output_dir: str = "outputs") -> None:
     axes[0].legend()
     axes[0].grid(True, alpha=0.3)
 
-    # Accuracy
     axes[1].plot(epochs, history["train_acc"], "b-o", label="Train Acc")
     axes[1].plot(epochs, history["val_acc"], "r-o", label="Val Acc")
     axes[1].set_xlabel("Epoch")
@@ -112,10 +108,7 @@ def plot_learning_curves(history: dict, output_dir: str = "outputs") -> None:
     print(f"[INFO] Learning curves saved to: {path}")
 
 
-# ─────────────────────────── Private helpers ───────────────────────────
-
 def _plot_roc_curve(y_true, y_prob, auc_score, output_dir):
-    """Plot and save the ROC curve."""
     if len(np.unique(y_true)) < 2:
         print("[WARNING] Only one class in test set — cannot plot ROC curve.")
         return
@@ -138,7 +131,6 @@ def _plot_roc_curve(y_true, y_prob, auc_score, output_dir):
 
 
 def _plot_confusion_matrix(y_true, y_pred, output_dir):
-    """Plot and save the confusion matrix."""
     cm = confusion_matrix(y_true, y_pred)
 
     fig, ax = plt.subplots(figsize=(6, 5))

@@ -18,8 +18,16 @@ venv/
 .DS_Store
 Thumbs.db
 .vscode/
+.idea/
 
 # Large artifacts / datasets
 data/
 models/*.pth
 outputs/
+
+# Node
+frontend/node_modules/
+
+# Test results
+test-results/
+coverage-report/

@@ -1,0 +1,18 @@
+# ============================================================
+# Dockerfile.test — Frontend Test Image
+# Features: Lint, build validation
+# ============================================================
+FROM node:18-alpine
+
+LABEL maintainer="brain-met-team" \
+      environment="test"
+
+WORKDIR /app
+
+COPY frontend/package*.json ./
+RUN npm ci
+
+COPY frontend/ ./
+
+# Run lint and build validation
+CMD ["sh", "-c", "npm run lint && npm run build"]

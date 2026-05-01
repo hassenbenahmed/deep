@@ -112,7 +112,7 @@ def generate_gradcam_visualizations(
 
     count = 0
 
-    for images, labels in dataloader:
+    for images, labels, _ in dataloader:
         for i in range(images.size(0)):
             if count >= num_samples:
                 break

@@ -1,0 +1,54 @@
+# ============================================================
+# Docker Compose — Default (Development convenience)
+# This is a symlink-like alias for docker-compose.dev.yml
+# Usage: docker compose up --build
+# ============================================================
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile.dev
+    container_name: brain-met-backend
+    ports:
+      - "8000:8000"
+      - "5678:5678"
+    environment:
+      - PORT=8000
+      - LOG_LEVEL=DEBUG
+      - ENVIRONMENT=development
+    volumes:
+      - ./backend:/app/backend
+      - ./src:/app/src
+      - ./models:/app/models
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - brain-met-net
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile.dev
+    container_name: brain-met-frontend
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/public:/app/public
+      - ./frontend/index.html:/app/index.html
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - brain-met-net
+
+networks:
+  brain-met-net:
+    driver: bridge

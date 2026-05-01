@@ -1,0 +1,18 @@
+# ============================================================
+# ConfigMap — Application Configuration
+# Non-sensitive configuration shared across pods
+# ============================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: brain-met-config
+  namespace: brain-met-prod
+  labels:
+    app: brain-met
+data:
+  PORT: "8000"
+  LOG_LEVEL: "WARNING"
+  ENVIRONMENT: "production"
+  WORKERS: "2"
+  TIMEOUT: "120"
+  MODEL_PATH: "models/best_model.pth"

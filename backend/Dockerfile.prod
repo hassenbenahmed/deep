@@ -1,0 +1,67 @@
+# ============================================================
+# Dockerfile.prod — Backend Production Image
+# Features: Multi-stage, slim, gunicorn, optimized, secure
+# ============================================================
+
+# ---- Stage 1: Build & install dependencies ----
+FROM python:3.10-slim AS builder
+
+WORKDIR /build
+
+COPY backend/requirements.txt backend/
+
+# Install CPU-only PyTorch first (much smaller, no CUDA needed in production)
+# Then install the rest of the requirements
+RUN pip install --no-cache-dir --prefix=/install \
+    --timeout 300 --retries 5 \
+    torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir --prefix=/install \
+    --timeout 300 --retries 5 \
+    -r backend/requirements.txt \
+    && pip install --no-cache-dir --prefix=/install gunicorn>=22.0.0
+
+# ---- Stage 2: Production runtime ----
+FROM python:3.10-slim
+
+LABEL maintainer="brain-met-team" \
+      environment="production" \
+      description="Brain Metastasis Classification API"
+
+# Install only minimal system libs (no dev tools)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libglib2.0-0 libgl1 curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --shell /bin/bash appuser
+
+WORKDIR /app
+
+# Copy installed packages from builder
+COPY --from=builder /install /usr/local
+
+# Copy only required source code (no tests, no dev files)
+COPY src/ ./src/
+COPY models/ ./models/
+COPY backend/__init__.py backend/main.py backend/model_inference.py \
+     backend/gradcam_inference.py backend/nifti_processor.py backend/utils.py \
+     ./backend/
+
+# Production environment
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    LOG_LEVEL=WARNING \
+    PORT=8000 \
+    ENVIRONMENT=production \
+    WORKERS=2 \
+    TIMEOUT=120
+
+# Run as non-root user
+USER appuser
+
+EXPOSE 8000
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --retries=3 --start-period=60s \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+# Production server with gunicorn + uvicorn workers
+CMD ["sh", "-c", "gunicorn backend.main:app --bind 0.0.0.0:${PORT} --workers ${WORKERS} --worker-class uvicorn.workers.UvicornWorker --timeout ${TIMEOUT} --access-logfile - --error-logfile - --log-level warning"]

@@ -1,0 +1,27 @@
+# ============================================================
+# Kubernetes Namespaces
+# Separates environments: dev, test, prod
+# ============================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: brain-met-dev
+  labels:
+    app: brain-met
+    environment: development
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: brain-met-test
+  labels:
+    app: brain-met
+    environment: test
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: brain-met-prod
+  labels:
+    app: brain-met
+    environment: production

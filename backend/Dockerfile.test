@@ -1,0 +1,47 @@
+# ============================================================
+# Dockerfile.test — Backend Test Image
+# Features: pytest, coverage, mocking, linting, CI-ready
+# ============================================================
+FROM python:3.10-slim
+
+LABEL maintainer="brain-met-team" \
+      environment="test"
+
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libglib2.0-0 libsm6 libxext6 libxrender-dev libgl1 \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install app + test dependencies
+COPY backend/requirements.txt backend/
+RUN pip install --no-cache-dir -r backend/requirements.txt \
+    && pip install --no-cache-dir \
+        pytest>=7.4.0 \
+        pytest-cov>=4.1.0 \
+        pytest-asyncio>=0.21.0 \
+        httpx>=0.27.0 \
+        responses>=0.25.0 \
+        flake8>=7.0.0 \
+        mypy>=1.8.0
+
+# Copy source code
+COPY src/ ./src/
+COPY models/ ./models/
+COPY backend/ ./backend/
+COPY tests/ ./tests/ 2>/dev/null || true
+
+# Environment
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    LOG_LEVEL=WARNING \
+    ENVIRONMENT=test
+
+# Run tests by default with coverage report
+CMD ["pytest", "tests/", \
+     "-v", "--tb=short", \
+     "--cov=backend", "--cov-report=term-missing", \
+     "--cov-report=html:/app/coverage-report", \
+     "--junitxml=/app/test-results.xml"]

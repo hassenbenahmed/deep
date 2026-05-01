@@ -1,0 +1,45 @@
+# ============================================================
+# Backend Service — ClusterIP (internal only, frontend proxies)
+# ============================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: brain-met-prod
+  labels:
+    app: brain-met
+    component: backend
+spec:
+  type: ClusterIP
+  selector:
+    app: brain-met
+    component: backend
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+      protocol: TCP
+
+---
+# ============================================================
+# Frontend Service — LoadBalancer (public-facing)
+# GKE provisions a Cloud Load Balancer automatically
+# ============================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: brain-met-prod
+  labels:
+    app: brain-met
+    component: frontend
+spec:
+  type: LoadBalancer
+  selector:
+    app: brain-met
+    component: frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+      protocol: TCP

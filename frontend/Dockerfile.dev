@@ -1,0 +1,23 @@
+# ============================================================
+# Dockerfile.dev — Frontend Development Image
+# Features: Hot-reload via Vite dev server
+# ============================================================
+FROM node:20-alpine
+
+LABEL maintainer="brain-met-team" \
+      environment="development"
+
+WORKDIR /app
+
+# Install dependencies
+COPY frontend/package*.json ./
+RUN npm ci
+
+# Copy source code (volumes will override in dev)
+COPY frontend/ ./
+
+# Expose Vite HMR port
+EXPOSE 5173
+
+# Run Vite dev server with host binding for Docker
+CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "5173"]
